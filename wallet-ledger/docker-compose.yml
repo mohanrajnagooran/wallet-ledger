@@ -1,0 +1,56 @@
+# docker compose up --build      -> Postgres + API + background worker
+# docker compose run --rm tests  -> full test suite against the same Postgres
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: wallet
+    command: ["postgres", "-c", "max_connections=200"]
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d wallet"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: .
+    environment: &env
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/wallet
+      APP_TZ: Asia/Kolkata
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      LLM_MODEL: ${LLM_MODEL:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      WITHDRAWAL_FEE_PAISE: ${WITHDRAWAL_FEE_PAISE:-0}
+    # migrations run on startup (advisory-locked, safe with the worker starting too)
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports: ["8000:8000"]
+    depends_on:
+      db: {condition: service_healthy}
+
+  worker:
+    build: .
+    environment:
+      <<: *env
+      NIGHTLY_AT: ${NIGHTLY_AT:-02:00}
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      db: {condition: service_healthy}
+
+  tests:
+    build: .
+    profiles: ["test"]
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/wallet
+      TEST_DATABASE_URL: postgresql://postgres:postgres@db:5432/wallet_test
+      LLM_PROVIDER: mock
+    command: ["pytest", "-q"]
+    depends_on:
+      db: {condition: service_healthy}
+
+volumes:
+  pgdata:
